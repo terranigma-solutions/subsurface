@@ -150,6 +150,14 @@ def test_singleton_axes_and_unlabelled_dimensions(tmp_path):
     assert header["coords"] == {} and header["bounds"]["y"] == [7.0, 7.0]
     xr.testing.assert_identical(read(tmp_path, data.to_binary(format_version=2)).data, ds)
 
+def test_regular_float32_coordinates_are_accepted(tmp_path):
+    x = np.linspace(100.3, 523.7, 37).astype(np.float32)
+    ds = xr.Dataset({"v": (("x", "y", "z"), np.ones((37, 2, 2), np.float32))},
+                    coords={"x": x, "y": np.array([0.0, 1.0], np.float32), "z": np.array([5.0, 6.0], np.float32)})
+    header, _ = split(StructuredData(ds, "v").to_binary(format_version=2))
+    assert header["bounds"]["x"] == [float(x[0]), float(x[-1])]
+    np.testing.assert_allclose(read(tmp_path, StructuredData(ds, "v").to_binary(format_version=2)).data.x, x, rtol=1e-6)
+
 # endregion
 
 # region Writer errors
@@ -166,6 +174,11 @@ def test_singleton_axes_and_unlabelled_dimensions(tmp_path):
         (lambda d: d.data.attrs.__setitem__("when", np.datetime64("2026-01-01")), "JSON-serializable"),
         (lambda d: d.data["a"].attrs.__setitem__("scale", float("nan")), "JSON-serializable"),
         (lambda d: d.data.__setitem__("s", (("x", "y", "z"), np.full((4, 3, 2), "a"))), "not numeric"),
+        (lambda d: d.data.__setitem__("t", (("x", "y", "z", "time"), np.zeros((4, 3, 2, 2)))) or
+                   d.data.coords.__setitem__("time", np.array(["2020-01-01", "2020-01-02"], "datetime64[ns]")),
+         "strings or numbers"),
+        (lambda d: d.data.__setitem__("t", (("x", "y", "z", "time"), np.zeros((4, 3, 2, 2)))) or
+                   d.data.coords.__setitem__("time", np.array([1, 2], "timedelta64[s]")), "strings or numbers"),
 ])
 def test_what_cannot_be_stored_raises(change, match):
     data = grid(a=SCALAR)

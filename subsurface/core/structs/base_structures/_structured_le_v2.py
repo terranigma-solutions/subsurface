@@ -88,6 +88,8 @@ def to_binary_v2(data, order: str = "F") -> bytes:
         if coord.dims != (coord_name,) or coord_name not in dims:
             raise ValueError(f"Coordinate {coord_name!r} is not the coordinate of a stored dimension and would be lost")
         if coord_name not in spatial:
+            if coord.dtype.kind not in "biufUO":
+                raise ValueError(f"Labels of {coord_name!r} must be strings or numbers, not {coord.dtype}")
             coords[coord_name] = [_label(value, f"Labels of {coord_name!r}") for value in coord.values.tolist()]
 
     dtype_name = np.dtype(data.dtype).name
@@ -124,12 +126,15 @@ def _spatial_bounds(ds: xr.Dataset, dim: str) -> List[float]:
     """Sample extrema of a spatial axis, which must be regular: readers rebuild it with linspace."""
     if dim not in ds.coords:
         raise ValueError(f"The spatial dimension {dim!r} has no coordinate, so its bounds are unknown")
-    values = np.asarray(ds.coords[dim].values, dtype=np.float64)
+    stored = np.asarray(ds.coords[dim].values)
+    values = stored.astype(np.float64)
     if not np.isfinite(values).all():
         raise ValueError(f"Coordinates of {dim!r} must be finite")
     low, high = float(values[0]), float(values[-1])
     if values.size > 1:
-        tolerance = 1e-9 * max(abs(low), abs(high), high - low)
+        # Allow for the rounding of the stored dtype: float32 coordinates are only exact to about 1e-7.
+        resolution = np.finfo(stored.dtype).eps if stored.dtype.kind == "f" else 0.0
+        tolerance = max(1e-9, 4 * resolution) * max(abs(low), abs(high), high - low)
         if not (high > low and np.allclose(values, np.linspace(low, high, values.size), rtol=0, atol=tolerance)):
             raise ValueError(f"Coordinates of {dim!r} must be regular and increasing")
     return [low, high]
