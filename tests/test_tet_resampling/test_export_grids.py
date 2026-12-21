@@ -199,6 +199,47 @@ class ReaderTests(unittest.TestCase):
             self.assertTrue(got.cell_data["region"].static)
             np.testing.assert_array_equal(got.cell_data["region"].values[0], r.cell_data["region"].values[0])
 
+    def test_xdmf_written_like_fenicsx_reads_in_time_order(self):
+        """A mesh-only grid, one temporal collection per function, xi:include for the mesh, steps out of order."""
+        import h5py
+
+        r = results()
+        steps = r.point_data["displacement"].values
+        order = [2, 0, 1]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with h5py.File(tmp / "r.h5", "w") as h5:
+                h5["Mesh/mesh/geometry"], h5["Mesh/mesh/topology"] = r.points, r.tets.astype(np.int32)
+                for t in order:
+                    h5[f"Function/u/{t}"] = steps[t]
+                    h5[f"Function/p/{t}"] = np.full(len(r.points), TIMES[t], np.float64)
+            include = ('<xi:include xpointer="xpointer(/Xdmf/Domain/Grid[@GridType=\'Uniform\'][1]'
+                       '/*[self::Topology or self::Geometry])" />')
+
+            def collection(name, center="Node"):
+                grids = "".join(f"""
+     <Grid Name="{name}" GridType="Uniform">{include}<Time Value="{TIMES[t]}" />
+      <Attribute Name="{name}" AttributeType="Vector" Center="{center}"><DataItem Format="HDF">r.h5:/Function/{name}/{t}</DataItem></Attribute>
+     </Grid>""" for t in order)
+                return f'<Grid Name="{name}" GridType="Collection" CollectionType="Temporal">{grids}</Grid>'
+
+            (tmp / "r.xdmf").write_text(f"""<?xml version="1.0"?>
+<Xdmf Version="3.0" xmlns:xi="http://www.w3.org/2001/XInclude"><Domain>
+  <Grid Name="mesh" GridType="Uniform">
+    <Topology TopologyType="Tetrahedron" NumberOfElements="{len(r.tets)}"><DataItem Format="HDF">r.h5:/Mesh/mesh/topology</DataItem></Topology>
+    <Geometry GeometryType="XYZ"><DataItem Format="HDF">r.h5:/Mesh/mesh/geometry</DataItem></Geometry>
+  </Grid>
+  {collection("u")}
+  {collection("p")}
+</Domain></Xdmf>""")
+            got = fem_results.read(tmp / "r.xdmf")
+        np.testing.assert_array_equal(got.times, TIMES)
+        np.testing.assert_allclose(got.points, r.points)
+        np.testing.assert_array_equal(got.tets, r.tets)
+        np.testing.assert_allclose(got.point_data["u"].values, steps)
+        np.testing.assert_array_equal(got.point_data["p"].values[:, 0], TIMES)
+        self.assertEqual(set(got.point_data), {"u", "p"})
+
 
 if __name__ == "__main__":
     unittest.main()

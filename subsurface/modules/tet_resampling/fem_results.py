@@ -8,6 +8,7 @@ equal arrays) is read once and flagged as static.
 from __future__ import annotations
 
 import json
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,13 +49,21 @@ def read(path: str | Path) -> FemResults:
 
 
 def read_xdmf(path: Path) -> FemResults:
-    """A temporal collection of uniform tetrahedron grids, or one uniform grid, with HDF5 data items."""
+    """Uniform tetrahedron grids with HDF5 data items, in temporal collections or alone.
+
+    Steps are ordered by time. Grids at the same time are merged, so each function of a FEniCSx file, which writes
+    one temporal collection per function, becomes a field. Grids without attributes (the mesh-only grid FEniCSx
+    writes first) are skipped when other grids carry data. ``xi:include`` elements that point into the same file,
+    as FEniCSx uses to share the mesh between steps, are expanded.
+    """
     import h5py
 
     root = ET.parse(path).getroot()
+    _expand_includes(root)
     grids = [g for g in root.iter("Grid") if g.get("GridType", "Uniform") == "Uniform"]
     if not grids:
         raise ValueError(f"{path.name} has no uniform grid")
+    grids = [g for g in grids if g.find("Attribute") is not None] or grids
 
     files: dict[str, h5py.File] = {}
     cache: dict[str, np.ndarray] = {}
@@ -71,11 +80,11 @@ def read_xdmf(path: Path) -> FemResults:
         return source, cache[source]
 
     try:
-        times, mesh, sources = [], None, []
+        mesh, by_time = None, {}
         for grid in grids:
-            time = grid.find("Time")
-            times.append(float(time.get("Value")) if time is not None else 0.0)
             topology, geometry = grid.find("Topology"), grid.find("Geometry")
+            if topology is None or geometry is None:
+                raise ValueError(f"grid {grid.get('Name')!r} has no Topology or Geometry")
             if topology.get("TopologyType", "").lower() != "tetrahedron":
                 raise ValueError(f"only tetrahedron topologies are supported, got {topology.get('TopologyType')}")
             if geometry.get("GeometryType", "XYZ") != "XYZ":
@@ -84,11 +93,18 @@ def read_xdmf(path: Path) -> FemResults:
             if mesh is not None and step_mesh != mesh:
                 raise ValueError("the mesh changes between time steps; one sampler per mesh is not supported yet")
             mesh = step_mesh
-            sources.append({(a.get("Center", "Node"), a.get("Name")): load(a.find("DataItem"))[0]
-                            for a in grid.findall("Attribute")})
+            time = grid.find("Time")
+            step = by_time.setdefault(float(time.get("Value")) if time is not None else 0.0, {})
+            for attribute in grid.findall("Attribute"):
+                key = (attribute.get("Center", "Node"), attribute.get("Name"))
+                if key in step:
+                    raise ValueError(f"attribute {key[1]} appears twice in one time step")
+                step[key] = load(attribute.find("DataItem"))[0]
+        times = sorted(by_time)
+        sources = [by_time[time] for time in times]
         points, tets = cache[mesh[0]], cache[mesh[1]]
         results = FemResults(np.asarray(points, np.float64), np.asarray(tets, np.int64), np.asarray(times))
-        for center, name in sources[0]:
+        for center, name in dict.fromkeys(key for step in sources for key in step):
             paths = [step.get((center, name)) for step in sources]
             if any(p is None for p in paths):
                 raise ValueError(f"attribute {name} is missing in some time steps")
@@ -100,6 +116,44 @@ def read_xdmf(path: Path) -> FemResults:
     finally:
         for f in files.values():
             f.close()
+
+
+_XINCLUDE = "{http://www.w3.org/2001/XInclude}include"
+
+
+def _expand_includes(root: ET.Element) -> None:
+    """Replaces each ``xi:include`` with the elements its ``xpointer`` selects in the same document."""
+    for parent in list(root.iter()):
+        for index in reversed(range(len(parent))):
+            include = parent[index]
+            if include.tag != _XINCLUDE:
+                continue
+            if include.get("href"):
+                raise ValueError("xi:include of another file is not supported")
+            del parent[index]
+            for offset, target in enumerate(_xpointer(root, include.get("xpointer", ""))):
+                parent.insert(index + offset, target)
+
+
+def _xpointer(root: ET.Element, pointer: str) -> list[ET.Element]:
+    """The elements an absolute ``xpointer(/Xdmf/...)`` selects, for the paths XDMF writers use.
+
+    A last step ``*[self::A or self::B]``, as FEniCSx writes, selects the children named A or B.
+    """
+    match = re.fullmatch(r"\s*xpointer\((/.*)\)\s*", pointer)
+    steps = re.findall(r"(?:[^/\[]|\[[^\]]*\])+", match.group(1)) if match else []
+    if not steps or steps[0] != root.tag:
+        raise ValueError(f"unsupported xi:include xpointer {pointer!r}")
+    names = re.fullmatch(r"\*\[\s*self::\w+(?:\s+or\s+self::\w+)*\s*\]", steps[-1])
+    if names:
+        wanted = set(re.findall(r"self::(\w+)", steps[-1]))
+        parents = root.findall("/".join(steps[1:-1])) if len(steps) > 2 else [root]
+        found = [child for parent in parents for child in parent if child.tag in wanted]
+    else:
+        found = root.findall("/".join(steps[1:])) if len(steps) > 1 else [root]
+    if not found:
+        raise ValueError(f"xi:include xpointer {pointer!r} selects nothing")
+    return found
 
 
 def read_vtk_series(path: Path) -> FemResults:

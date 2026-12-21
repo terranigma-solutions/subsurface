@@ -45,6 +45,10 @@ Inputs: XDMF 3 with HDF5 data (`.xdmf`), a ParaView VTK series
 (`.vtk.series`), or one `.vtk` or `.vtu` file. Without `--spacing`, the
 voxel size is a quarter of the mean edge length.
 
+The XDMF reader orders steps by time and merges grids at the same time, so
+FEniCSx output (a mesh-only grid, one temporal collection per function, and
+`xi:include` to share the mesh) reads as one set of fields.
+
 ## Output
 
 Each time step is one `StructuredData` with every field as a data variable,
