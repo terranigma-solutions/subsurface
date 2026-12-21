@@ -111,7 +111,9 @@ option. This says nothing about the external CSV source timezone.
   header metadata. See [LE Specification](le_spec.md). Compatibility with strict client
   parsers of optional headers must still be tested with the actual client.
 - `time_series_master` builds the master file that publishers upload next to
-  the frames (see [LE Specification](le_spec.md), Temporal Snapshots).
+  the frames (see [LE Specification](le_spec.md), Temporal Snapshots). A
+  trajectory master holds one well, named after the series; a trajectory with
+  several wells is refused.
 - Clients need explicit support for index discovery and grouping snapshots into
   one logical series. Local files alone do not enable time controls, playback,
   interpolation, caching, or Azure publication. Those remain planned work in

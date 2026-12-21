@@ -197,7 +197,15 @@ def time_series_master(latest, index, *, directory, revision, format_version=1):
             "frames"        : frames,
     })
     if kind == "trajectory":
-        ds.attrs["well_id_mapper"] = {time_series_id: 0}  # one well, named after the series
+        # A trajectory series is one well, named after the series, as its collar is.
+        wells = set(latest.data.attrs.get("well_id_mapper") or {})
+        for attrs, dim in ((latest.cells_attr_name, "cell_attr"), (latest.vertex_attr_name, "vertex_attr")):
+            if attrs in latest.data and "well_id" in latest.data[attrs].coords[dim].values:
+                wells |= set(np.unique(latest.data[attrs].sel({dim: "well_id"}).values).tolist())
+        if len(wells) > 1:
+            raise ValueError("a trajectory master holds one well, named after the series; "
+                             "this trajectory has {}".format(len(wells)))
+        ds.attrs["well_id_mapper"] = {time_series_id: 0}
     json.dumps(ds.attrs, allow_nan=False)
     master = replace(latest, data=ds)
     return master.to_binary(format_version=format_version) if format_version == 2 else master.to_binary()

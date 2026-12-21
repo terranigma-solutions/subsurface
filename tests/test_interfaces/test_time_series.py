@@ -364,4 +364,17 @@ def test_trajectory_master_names_its_well(tmp_path):
     with pytest.raises(TypeError):
         time_series_master(flow_volume(), json.loads(path.read_text()), directory="d", revision="r")
 
+
+def test_trajectory_master_refuses_several_wells(tmp_path):
+    path = export_time_series([("2025-01-01T00:00:00Z", trajectory())], tmp_path / "series", time_series_id="m",
+                              kind="trajectory")
+    several = trajectory()
+    several.data.attrs["well_id_mapper"] = {"a": 0, "b": 1}
+    with pytest.raises(ValueError, match="one well"):
+        time_series_master(several, json.loads(path.read_text()), directory="d", revision="r")
+    by_id = UnstructuredData.from_array(vertex=trajectory().vertex, cells="lines",
+                                        vertex_attr=pd.DataFrame({"well_id": [0., 0., 1.]}))
+    with pytest.raises(ValueError, match="one well"):
+        time_series_master(by_id, json.loads(path.read_text()), directory="d", revision="r")
+
 # endregion
