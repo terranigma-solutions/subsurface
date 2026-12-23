@@ -101,6 +101,11 @@ class StructuredData:
             pyvista_object: 'pyvista.DataSet',
             data_array_name: str = "data_array"
     ):
+        """Convert the cell data of a uniform pyvista grid.
+
+        The coordinates are the cell centres, so ``bounds`` goes from the first to the last centre and the grid itself
+        reaches half a cell further on each side.
+        """
         pyvista = require_pyvista()
 
         def rectilinear_is_uniform(
@@ -144,20 +149,14 @@ class StructuredData:
         # Extract cell data and point data (if any)
         data_vars = {}
 
-        # TODO: I need to do something with the bounds
-
         dimensions = np.array(grid.dimensions) - 1
         default_dim_names = cls._default_dim_names(dimensions.shape[0])
 
         bounds: tuple = grid.bounds
         coords = {}
         for i, dim in enumerate(default_dim_names):
-            coords[dim] = np.linspace(
-                start=bounds[i * 2],
-                stop=bounds[i * 2 + 1],
-                num=dimensions[i],
-                endpoint=False
-            )
+            edges = np.linspace(bounds[i * 2], bounds[i * 2 + 1], num=dimensions[i] + 1)
+            coords[dim] = (edges[1:] + edges[:-1]) / 2
 
         for name in grid.cell_data:
             cell_attr_data: pyvista.pyvista_ndarray = grid[name]
@@ -338,8 +337,9 @@ class StructuredData:
             if len(payload) != expected_size:
                 raise ValueError("Truncated structured .le payload")
 
-        # The bounds already exclude the VTK outer endpoint. Including both
-        # stored endpoints restores from_pyvista's endpoint=False coordinates.
+        # The bounds are the first and last sample of each axis, so linspace
+        # includes both. VTK volumes written before from_pyvista used cell
+        # centres hold the lower corners of the cells instead.
         coords = {dim: np.linspace(*coords[dim], num=size) for dim, size in zip(dims, shape)}
         if any(np.any(np.diff(axis) <= 0) for axis in coords.values()):
             raise ValueError("Structured .le coordinate spacing is not representable in float64")

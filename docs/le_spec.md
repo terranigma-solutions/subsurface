@@ -156,6 +156,11 @@ Readers reconstruct geometry, supported numeric attributes, and dataset metadata
   2. From `data_shape`, read the required bytes for the single data array.  
   3. Reshape the array in Fortran order (`[nx, ny, (nz)]`), and attach any bounding/metadata as needed.
 
+- **VTK volumes**: `StructuredData.from_pyvista` uses the cell centres as
+  coordinates, so `bounds` runs from the first to the last centre. Files that
+  earlier versions of subsurface wrote from VTK hold the lower corners of the
+  first and last cells instead. The header does not tell the two apart.
+
 ### **Version 2 (Datasets)**
 
 Version 1 stores the active array only. `StructuredData.to_binary(format_version=2)`

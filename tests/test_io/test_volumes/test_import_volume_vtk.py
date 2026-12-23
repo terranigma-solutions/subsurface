@@ -6,10 +6,11 @@ import pathlib
 import numpy as np
 import pytest
 import hashlib
+import json
 
 import subsurface
 from subsurface import StructuredGrid, optional_requirements
-from subsurface.modules.reader.volume.read_volume import pv_cast_to_structured_grid
+from subsurface.modules.reader.volume.read_volume import pv_cast_to_structured_grid, read_VTK_structured_grid
 from subsurface.modules.visualization import to_pyvista_grid, pv_plot
 from tests.conftest import RequirementsLevel
 
@@ -87,7 +88,7 @@ def test_vtk_uniform_to_structured_data() -> subsurface.StructuredData:
     pv_plot([mesh], image_2d=True)
 
     assert struct.shape == (9, 9, 9)
-    assert struct.bounds == {'x': (0.0, 8.0), 'y': (0.0, 8.0), 'z': (0.0, 8.0)}
+    assert struct.bounds == {'x': (0.5, 8.5), 'y': (0.5, 8.5), 'z': (0.5, 8.5)}
     assert struct.values.min() == 0
     assert struct.values.max() == 728
     assert struct.values[2][4][6] == 524
@@ -120,6 +121,65 @@ def test_vtk_nonuniform_rectilinear_to_structured_data():
         assert "Non-uniform rectilinear grid conversion is not yet implemented." in e.args[0]
 
 
+CUBE_2X2X2 = """# vtk DataFile Version 3.0
+2x2x2 rectilinear cube
+ASCII
+DATASET RECTILINEAR_GRID
+DIMENSIONS 3 3 3
+X_COORDINATES 3 float
+0.0 0.5 1.0
+Y_COORDINATES 3 float
+0.0 0.5 1.0
+Z_COORDINATES 3 float
+0.0 0.5 1.0
+CELL_DATA 8
+SCALARS cell_id int 1
+LOOKUP_TABLE default
+0 1 2 3 4 5 6 7
+"""
+
+
+def _drawn_box(struct: subsurface.StructuredData) -> dict:
+    """The box LiquidEarth draws for a format 2 file: the stored bounds plus half a spacing on each side."""
+    binary = struct.to_binary(format_version=2)
+    header = json.loads(binary[4:4 + int.from_bytes(binary[:4], "little")])
+    box = {}
+    for dim, size in zip(header["dims"], header["data_shape"]):
+        low, high = header["bounds"][dim]
+        half = (high - low) / (size - 1) / 2
+        box[dim] = (low - half, high + half)
+    return box
+
+
+@pytest.mark.liquid_earth
+def test_vtk_cube_keeps_its_full_extent__gen15011(tmp_path):
+    path = tmp_path / "cube.vtk"
+    path.write_text(CUBE_2X2X2)
+
+    struct = read_VTK_structured_grid(str(path), "cell_id")
+
+    assert struct.bounds == {'x': (0.25, 0.75), 'y': (0.25, 0.75), 'z': (0.25, 0.75)}
+    assert _drawn_box(struct) == {'x': (0.0, 1.0), 'y': (0.0, 1.0), 'z': (0.0, 1.0)}
+    np.testing.assert_array_equal(struct.values.ravel(order="F"), np.arange(8))
+
+
+@pytest.mark.liquid_earth
+def test_vtk_coordinates_are_the_cell_centres__gen15011():
+    pv = optional_requirements.require_pyvista()
+    # A different origin, spacing and number of cells per axis, so that swapped axes do not pass.
+    grid = pv.ImageData(dimensions=(3, 4, 6), spacing=(10.0, 2.5, 0.5), origin=(-7.0, 100.0, -50.0))
+    grid.cell_data["cell_id"] = np.arange(grid.n_cells)
+
+    struct = subsurface.StructuredData.from_pyvista(grid, "cell_id")
+
+    assert struct.shape == (2, 3, 5)
+    x, y, z = np.meshgrid(*(struct.data.coords[dim].values for dim in "xyz"), indexing="ij")
+    centres = np.column_stack([axis.ravel(order="F") for axis in (x, y, z)])
+    np.testing.assert_allclose(centres, grid.cell_centers().points)
+    np.testing.assert_array_equal(struct.values.ravel(order="F"), grid.cell_data["cell_id"])
+    np.testing.assert_allclose(np.ravel(list(_drawn_box(struct).values())), grid.bounds)
+
+
 def test_vtk_file_to_binary():
     struct: subsurface.StructuredData = test_vtk_uniform_to_structured_data()
     print(struct.bounds)
@@ -127,13 +187,13 @@ def test_vtk_file_to_binary():
     struct.active_data_array_name = "Cell Number"
     binary_cell_number = struct.to_binary()
 
-    assert hashlib.sha256(binary_cell_number).hexdigest() == '7e39ee3c3f753038e6232ebd0aeffcd77f2b1be899bba6c6e09441db82590edc'
+    assert hashlib.sha256(binary_cell_number).hexdigest() == '6e4c3376c7f59e328f71402abdb551b625142a2dfd1e8389339fd11ff04fc67a'
 
     struct.active_data_array_name = "Random"
     binary_random = struct.to_binary()
         # "Random" here is from how the file was originally created, but that file has been committed, is not randomly generated again.
 
-    assert hashlib.sha256(binary_random).hexdigest() == 'f320e65c1ba4396766ae4c1653fea8c1b2bde2407b4ceaed6f11c04247b8f1c7'
+    assert hashlib.sha256(binary_random).hexdigest() == '2e850a851fdc3ae8e6452fd5cc76dac7c11a79e4a367addc19f3a6cbc7019448'
 
     if WRITE_TO_DISK := False:
         new_file = open("test_volume_Cell Number.le", "wb")
